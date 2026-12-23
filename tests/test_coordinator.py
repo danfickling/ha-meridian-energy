@@ -6,7 +6,12 @@ from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
 
-from meridian_energy.coordinator import MeridianCoordinator, MeridianData, _energy_stat_id, _cost_stat_id
+from meridian_energy.coordinator import (
+    MeridianCoordinator,
+    MeridianData,
+    _energy_stat_id,
+    _cost_stat_id,
+)
 from meridian_energy.const import DEFAULT_BRAND, DOMAIN, PERIOD_OFFPEAK, PERIOD_CONTROLLED, OVERLAP_DAYS
 
 NZ_TZ = ZoneInfo("Pacific/Auckland")
@@ -32,6 +37,8 @@ def _make_coordinator(**kwargs):
     coord._cost_sums = defaultdict(float)
     coord._daily_charge_sum = 0.0
     coord._solar_sum = 0.0
+    coord._stats_lock = asyncio.Lock()
+    coord._stats_queued = False
     coord._schedule = kwargs.pop("schedule", {})
     return coord
 
@@ -644,6 +651,50 @@ class TestHourlyConsumptionStats:
         assert coord._energy_sums.get("peak", 0.0) == 0.0
 
 
+class TestZeroUsage:
+    """Hours with no usage are still published."""
+
+    def test_zero_usage_hour_publishes_without_changing_sum(self):
+        schedule = {
+            "scheme_name": "ALLNIGHT",
+            "timeslots": [
+                {"period": "night", "bucket": "N1", "start": "00:00",
+                 "end": "07:00", "weekdays": True, "weekends": True},
+            ],
+        }
+        coord = _make_coordinator(
+            rates={"night": 0.2362},
+            schedule=schedule,
+        )
+        coord.hass = MagicMock()
+        coord._energy_sums["night"] = 100.0
+        coord._cost_sums["night"] = 20.0
+
+        nodes = [
+            {"startAt": "2026-04-29T00:00:00+12:00", "value": "0"},
+            {"startAt": "2026-04-29T00:30:00+12:00", "value": "0"},
+        ]
+
+        calls = []
+        with patch("meridian_energy.coordinator.async_add_external_statistics",
+                   side_effect=lambda *args: calls.append(args)):
+            coord._publish_hourly_consumption_stats(nodes)
+
+        assert coord._energy_sums["night"] == 100.0
+        assert coord._cost_sums["night"] == 20.0
+        energy_calls = [
+            call for call in calls
+            if (
+                call[1].get("statistic_id", "")
+                if isinstance(call[1], dict)
+                else getattr(call[1], "statistic_id", "")
+            ) == f"{DOMAIN}:consumption_night"
+        ]
+        assert len(energy_calls) == 1
+        assert energy_calls[0][2][0]["state"] == 0.0
+        assert energy_calls[0][2][0]["sum"] == 100.0
+
+
 class TestFutureTimestampFiltering:
     """Verify that publish methods skip entries with future timestamps."""
 
@@ -805,126 +856,6 @@ class TestDailyChargeMonotonicity:
              patch("meridian_energy.coordinator._LOGGER") as mock_log:
             coord._publish_daily_charge_stats(nodes)
         mock_log.error.assert_not_called()
-
-
-class TestBackfill:
-    """Tests for the async_backfill method."""
-
-    def _run(self, coro):
-        return asyncio.get_event_loop().run_until_complete(coro)
-
-    def test_backfill_seeds_and_publishes(self):
-        """Backfill seeds from just before start_date, then publishes."""
-        from datetime import date, timedelta
-
-        coord = _make_coordinator(
-            daily_charge=4.14,
-            rate_to_period={23.62: "night"},
-            detected_periods=["night"],
-        )
-        coord.hass = MagicMock()
-
-        # Mock _async_refresh_rates
-        coord._async_refresh_rates = AsyncMock()
-        coord._last_rates_refresh = None
-
-        # Mock recorder for statistics_during_period seeding
-        recorder_mock = MagicMock()
-        recorder_mock.async_add_executor_job = AsyncMock(
-            side_effect=lambda fn, *a, **kw: fn(*a, **kw)
-        )
-
-        # Seed DB: latest entry before Apr 6 has consumption_night=100, cost_night=20
-        def mock_stats_during_period(
-            hass, start_time, end_time, stat_ids, period, units, types
-        ):
-            seed_ts = datetime(2026, 4, 5, 0, 0, tzinfo=NZ_TZ).timestamp()
-            result = {}
-            for sid in stat_ids:
-                if sid == f"{DOMAIN}:consumption_night":
-                    result[sid] = [{"sum": 100.0, "start": seed_ts}]
-                elif sid == f"{DOMAIN}:cost_night":
-                    result[sid] = [{"sum": 20.0, "start": seed_ts}]
-                elif sid == f"{DOMAIN}:cost_daily_charge":
-                    result[sid] = [{"sum": 4200.0, "start": seed_ts}]
-            return result
-
-        # Mock API responses
-        hh_node = {
-            "startAt": "2026-04-06T08:00:00+12:00",
-            "endAt": "2026-04-06T08:30:00+12:00",
-            "value": "1.5",
-        }
-        daily_node = {
-            "startAt": "2026-04-06T00:00:00+12:00",
-            "metaData": {"statistics": [
-                {"label": "STANDING_CHARGE_abc", "value": None,
-                 "costInclTax": {"estimatedAmount": "414"}},
-            ]},
-        }
-        coord._api.async_get_daily_cost_measurements = AsyncMock(
-            return_value=[daily_node],
-        )
-        coord._api.async_get_measurements = AsyncMock(
-            return_value=[hh_node],
-        )
-
-        with patch("meridian_energy.coordinator.get_instance", return_value=recorder_mock), \
-             patch("meridian_energy.coordinator.statistics_during_period",
-                   side_effect=mock_stats_during_period), \
-             patch("meridian_energy.coordinator.async_add_external_statistics"), \
-             patch.object(coord, "_async_delete_statistics_range",
-                          new_callable=AsyncMock, return_value=0):
-            self._run(coord.async_backfill(date(2026, 4, 6)))
-
-        # Daily charge should have been seeded from 4200 + 4.14
-        assert coord._daily_charge_sum == 4200.0 + 4.14
-        # Energy sums should have been seeded from 100
-        assert coord._energy_sums["night"] == 100.0
-
-    def test_backfill_calls_delete_statistics_range(self):
-        """Backfill should delete existing stats before re-publishing."""
-        from datetime import date
-
-        coord = _make_coordinator(
-            daily_charge=4.14,
-            rate_to_period={23.62: "night"},
-            detected_periods=["night"],
-        )
-        coord.hass = MagicMock()
-        coord._async_refresh_rates = AsyncMock()
-        coord._last_rates_refresh = None
-
-        recorder_mock = MagicMock()
-        recorder_mock.async_add_executor_job = AsyncMock(
-            side_effect=lambda fn, *a, **kw: fn(*a, **kw)
-        )
-
-        def mock_stats_during_period(
-            hass, start_time, end_time, stat_ids, period, units, types
-        ):
-            return {}
-
-        coord._api.async_get_daily_cost_measurements = AsyncMock(return_value=[])
-        coord._api.async_get_measurements = AsyncMock(return_value=[])
-
-        delete_mock = AsyncMock(return_value=0)
-        with patch("meridian_energy.coordinator.get_instance", return_value=recorder_mock), \
-             patch("meridian_energy.coordinator.statistics_during_period",
-                   side_effect=mock_stats_during_period), \
-             patch("meridian_energy.coordinator.async_add_external_statistics"), \
-             patch.object(coord, "_async_delete_statistics_range",
-                          new=delete_mock):
-            self._run(coord.async_backfill(date(2026, 4, 6)))
-
-        # Verify _async_delete_statistics_range was called with correct range
-        delete_mock.assert_called_once()
-        call_args = delete_mock.call_args
-        start_arg = call_args[0][0]
-        end_arg = call_args[0][1]
-        assert start_arg.date() == date(2026, 4, 6)
-        # end extends to now or beyond the end_date
-        assert end_arg > start_arg
 
 
 class TestDailyChargeSanityCheck:

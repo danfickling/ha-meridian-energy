@@ -25,6 +25,8 @@ A Home Assistant custom integration for **Powershop** and **Meridian Energy** cu
 
 ## Installation
 
+Requires Home Assistant 2025.11 or later.
+
 ### HACS (Recommended)
 
 1. Open HACS in Home Assistant
@@ -102,7 +104,7 @@ Statistics are published on each data refresh (30 minutes) and include historica
 | Service | Description |
 |---------|-------------|
 | `meridian_energy.refresh_rates` | Force re-fetch of supplier rates and TOU schedule, bypassing the 24-hour cache |
-| `meridian_energy.backfill` | Re-fetch and re-publish energy statistics from a specific date. Use to fill gaps after an outage or pick up late-arriving data. Accepts `start_date` (required) and `end_date` (optional, defaults to today). |
+| `meridian_energy.backfill` | Re-fetch and re-publish energy statistics from a specific date. Use to fill gaps after an outage or pick up late-arriving data. Stored data is only replaced where the provider returns data for the same time. Accepts `start_date` (required) and `end_date` (optional, defaults to today). |
 
 ## Limitations
 
@@ -119,7 +121,7 @@ pip install pytest
 python -m pytest tests/ -v
 ```
 
-323 tests covering API interactions, rate parsing, TOU schedule handling, coordinator logic, config flow (including behavioral async flow and reconfigure flow tests), sensors, and diagnostics. CI runs on Python 3.12 and 3.13 via GitHub Actions.
+334 tests covering API interactions, rate parsing, TOU schedule handling, coordinator logic, config flow (including behavioral async flow and reconfigure flow tests), sensors, and diagnostics. CI runs on Python 3.12 and 3.13 via GitHub Actions.
 
 ## License
 

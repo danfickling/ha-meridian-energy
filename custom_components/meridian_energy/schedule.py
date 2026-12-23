@@ -130,19 +130,12 @@ def parse_tou_scheme(api_schemes: list[dict]) -> dict:
     }
 
 
-def classify_period(dt: datetime, schedule: dict) -> str:
-    """Return the canonical TOU period key for a given local datetime.
-
-    Uses the parsed schedule from ``parse_tou_scheme()``.
-    Returns the period directly from the matching timeslot.
-    """
-    if not schedule or not schedule.get("timeslots"):
-        return PERIOD_OFFPEAK
-
+def match_period(dt: datetime, schedule: dict) -> str | None:
+    """Return the TOU period whose timeslot covers a local datetime, if any."""
     minutes = dt.hour * 60 + dt.minute
     is_weekend = dt.weekday() >= 5
 
-    for slot in schedule["timeslots"]:
+    for slot in (schedule or {}).get("timeslots") or []:
         if is_weekend and not slot.get("weekends", True):
             continue
         if not is_weekend and not slot.get("weekdays", True):
@@ -151,7 +144,16 @@ def classify_period(dt: datetime, schedule: dict) -> str:
         if _in_range(minutes, slot["start"], slot["end"]):
             return slot["period"]
 
-    return PERIOD_OFFPEAK
+    return None
+
+
+def classify_period(dt: datetime, schedule: dict) -> str:
+    """Return the canonical TOU period key for a given local datetime.
+
+    Uses the parsed schedule from ``parse_tou_scheme()``, and falls back
+    to off-peak when no timeslot covers the time.
+    """
+    return match_period(dt, schedule) or PERIOD_OFFPEAK
 
 
 def get_boundary_times(schedule: dict) -> list[tuple[int, int]]:

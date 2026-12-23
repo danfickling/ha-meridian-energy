@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import typing
 from pathlib import Path
@@ -111,6 +112,12 @@ def _install_ha_mocks() -> None:
     recorder_models_mod.StatisticData = dict
     recorder_models_mod.StatisticMetaData = dict
 
+    exceptions_mod = MagicMock()
+    exceptions_mod.HomeAssistantError = type("HomeAssistantError", (Exception,), {})
+    exceptions_mod.ConfigEntryAuthFailed = type(
+        "ConfigEntryAuthFailed", (exceptions_mod.HomeAssistantError,), {},
+    )
+
     modules = {
         "voluptuous": vol_mock,
         "homeassistant": ha,
@@ -135,7 +142,7 @@ def _install_ha_mocks() -> None:
         "homeassistant.components.recorder.models": recorder_models_mod,
         "homeassistant.components.recorder.statistics": MagicMock(),
         "homeassistant.components.sensor": sensor_mod,
-        "homeassistant.exceptions": MagicMock(),
+        "homeassistant.exceptions": exceptions_mod,
     }
     sys.modules.update(modules)
 
@@ -144,6 +151,16 @@ _install_ha_mocks()
 COMPONENT_DIR = Path(__file__).resolve().parent.parent / "custom_components" / "meridian_energy"
 if str(COMPONENT_DIR.parent) not in sys.path:
     sys.path.insert(0, str(COMPONENT_DIR.parent))
+
+
+@pytest.fixture(autouse=True)
+def _event_loop():
+    """Provide a current event loop, which Python 3.14 no longer creates."""
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    yield
+    asyncio.set_event_loop(None)
+    loop.close()
 
 
 # ---------------------------------------------------------------------------

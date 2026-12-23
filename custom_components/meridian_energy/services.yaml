@@ -9,7 +9,8 @@ backfill:
   description: >-
     Re-fetch and re-publish energy statistics from a specific date.
     Use this to fill gaps (e.g. after a long outage) or to pick up
-    data that became available after initial processing.
+    data that became available after initial processing. Stored data is
+    only replaced where the provider returns data for the same time.
   fields:
     start_date:
       name: Start date

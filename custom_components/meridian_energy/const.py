@@ -86,3 +86,7 @@ DEFAULT_LOOKBACK_DAYS = 3650
 # ACTUAL (meter-reconciled) readings; data typically takes 1-2 days
 # to become ACTUAL, so 3 days provides a comfortable safety margin.
 OVERLAP_DAYS = 3
+
+# Daily charges can arrive well after later days have been published, so
+# look back further for them.  This is only one small row per day.
+DAILY_OVERLAP_DAYS = 14
